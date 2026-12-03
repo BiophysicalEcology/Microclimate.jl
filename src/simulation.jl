@@ -1333,6 +1333,8 @@ function write_canopy_output!(::MultilayerCanopy, output, canopy_buffers, canopy
     _write_row!(output.canopy.net_balance, step, canopy_buffers.leaf.net_balance)
     output.canopy.canopy_sensible_heat_flux[step], output.canopy.canopy_latent_heat_flux[step] =
         _sum_canopy_fluxes(canopy_buffers.leaf)
+    output.canopy.ground_sensible_heat_flux[step] = canopy_result.ground_sensible_heat_flux
+    output.canopy.ground_latent_heat_flux[step] = canopy_result.ground_latent_heat_flux
     _write_row!(output.canopy.leaf_dew, step, canopy_buffers.leaf.leaf_dew_formed)
     _write_row!(output.canopy.leaf_frost, step, canopy_buffers.leaf.leaf_frost_formed)
     if !isnothing(canopy_buffers.interception)

@@ -162,8 +162,8 @@ The ground temperature residual needs the soil, so the solver computes it.
 The wind, radiation, leaf fluxes and air profile are left in `buffers`.
 
 Returns `(; longwave_result, canopy_top_air_temperature, canopy_top_relative_humidity,
-canopy_top_sensible_heat_flux, ground_sensible_heat_flux, ground_air, friction_velocity, inverse_obukhov_length)`.
-The two heat fluxes are upwards, out of the canopy top and out of the ground. `ground_air` is the
+canopy_top_sensible_heat_flux, ground_sensible_heat_flux, ground_latent_heat_flux, ground_air, friction_velocity,
+inverse_obukhov_length)`. The heat fluxes are upwards, out of the canopy top and out of the ground. `ground_air` is the
 [`GroundAirExchange`](@ref) the soil uses.
 """
 function evaluate_canopy!(residual, inverse_obukhov_length, ground_temperature, buffers, model::MultilayerCanopy, boundary_layer_model,
@@ -269,6 +269,7 @@ function evaluate_canopy!(residual, inverse_obukhov_length, ground_temperature, 
         vapor=turbulent_resistance + sublayer_resistance.vapor)
     ground_sensible_heat_flux = ground_air.heat_conductance * (ground.temperature - lowest_air_temperature)
     ground_vapor_flux = ground_air.vapor_conductance * (ground_vapor_density - air.current_vapor_density[n_layers])
+    ground_latent_heat_flux = uconvert(u"W/m^2", ground_vapor_flux * enthalpy_of_vaporisation(ground.temperature))
 
     # Everything the leaves and the ground put into the canopy air leaves through the top
     boundary = canopy_top_flux_boundary(boundary_layer_model, model.canopy_height, buffers.wind.displacement_height,
@@ -306,7 +307,7 @@ function evaluate_canopy!(residual, inverse_obukhov_length, ground_temperature, 
     in_bounds || invalidate_canopy_residual!(residual)
 
     return (; longwave_result, canopy_top_air_temperature, canopy_top_relative_humidity,
-        canopy_top_sensible_heat_flux=boundary.sensible_flux, ground_sensible_heat_flux, ground_air,
+        canopy_top_sensible_heat_flux=boundary.sensible_flux, ground_sensible_heat_flux, ground_latent_heat_flux, ground_air,
         friction_velocity=wind.friction_velocity, inverse_obukhov_length=wind.inverse_obukhov_length)
 end
 
