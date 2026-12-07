@@ -40,14 +40,11 @@ function condensation_energy_flux(::GarrattSegalCondensation;
     ambient_saturated_air = wet_air_properties(u"K"(T_1), 1.0, atmospheric_pressure; vapour_pressure_equation)
 
     # Specific humidities (kg water / kg moist air), eq. 5's q.
-    q_g★ = surface_saturated_air.vapour_density / surface_saturated_air.density
     q_1  = ambient_air.vapour_density / ambient_air.density
     q_1★ = ambient_saturated_air.vapour_density / ambient_saturated_air.density
     δq = q_1★ - q_1  # air's own saturation deficit, eq. 6b
 
-    ΔT = T_g - T_1
-    ΔT = iszero(ΔT) ? 0.1u"K" : ΔT  # divide-by-zero guard, cf. DSUB.f:561
-    s = (q_g★ - q_1★) / ΔT  # eq. 5
+    s = saturation_specific_humidity_slope(T_g, T_1, atmospheric_pressure, vapour_pressure_equation)  # eq. 5
 
     λ = enthalpy_of_vaporisation(T_g)
     γ = surface_saturated_air.specific_heat / λ  # psychrometric constant
@@ -69,4 +66,26 @@ function condensation_energy_flux(::GarrattSegalCondensation;
 
     dew_frost_energy_flux = (s / (s + γ)) * (R_N - G) + (γ / (s + γ)) * (surface_saturated_air.density * λ * δq) * C_E * ū
     return dew_frost_energy_flux  # W/m², Monteith convention: +ve loss, -ve condensation
+end
+
+saturation_specific_humidity(temperature, atmospheric_pressure, vapour_pressure_equation) =
+    let air = wet_air_properties(u"K"(temperature), 1.0, atmospheric_pressure; vapour_pressure_equation)
+        air.vapour_density / air.density
+    end
+
+"""
+    saturation_specific_humidity_slope(surface_temperature, air_temperature, atmospheric_pressure, vapour_pressure_equation;
+        step=0.01u"K")
+
+Eq. 5's secant of saturation specific humidity, as a two-point Gauss–Legendre mean of its
+derivative: smooth, and the tangent at equal temperatures.
+"""
+function saturation_specific_humidity_slope(surface_temperature, air_temperature, atmospheric_pressure, vapour_pressure_equation;
+    step=0.01u"K",
+)
+    mean_temperature = (u"K"(surface_temperature) + u"K"(air_temperature)) / 2
+    gauss_offset = (u"K"(surface_temperature) - u"K"(air_temperature)) / (2 * sqrt(3))
+    derivative(temperature) = (saturation_specific_humidity(temperature + step, atmospheric_pressure, vapour_pressure_equation) -
+        saturation_specific_humidity(temperature - step, atmospheric_pressure, vapour_pressure_equation)) / (2 * step)
+    return (derivative(mean_temperature - gauss_offset) + derivative(mean_temperature + gauss_offset)) / 2
 end

@@ -472,7 +472,7 @@ function ground_condensation_step!(buffers, boundary_layer_model;
             vapour_pressure_equation,
         )
         convective_heat_flux = profile_out.convective_heat_flux
-        heat_transfer_coefficient = max(abs(convective_heat_flux / (surface_temperature - air_temperature)), 0.5u"W/m^2/K")
+        heat_transfer_coefficient = calc_heat_transfer_coefficient(profile_out.heat_transfer_coefficient)
         wet_air_out = wet_air_properties(air_temperature, relative_humidity, atmospheric_pressure; vapour_pressure_equation)
         mass_transfer_coefficient = calc_mass_transfer_coefficient(heat_transfer_coefficient, wet_air_out.specific_heat, wet_air_out.density)
         wet_air_out_ref = wet_air_properties(u"K"(last(profile_out.air_temperature)), last(profile_out.relative_humidity), atmospheric_pressure; vapour_pressure_equation)
