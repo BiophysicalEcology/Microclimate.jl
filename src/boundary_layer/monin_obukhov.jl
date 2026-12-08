@@ -972,13 +972,16 @@ end
                         reference_height_above_origin, temperature_difference, air_volumetric_heat_capacity, kinematic_viscosity;
                         initial_obukhov_length, kw...)
 
-[`monin_obukhov_iteration`](@ref) on the Obukhov length. Converges to `±Inf`
-(neutral) as `temperature_difference → 0`.
+[`monin_obukhov_iteration`](@ref), iterated in the inverse Obukhov length so the fluxes'
+derivatives stay finite at neutral. Returns the Obukhov length, `±Inf` at neutral.
 """
 function calc_obukhov_length(boundary_layer_model, args...; initial_obukhov_length, kw...)
+    stability_variable = InverseObukhovLength()
     (; value, friction_velocity, heat_correction, convective_heat_flux, heat_transfer_coefficient, roughness_length_temperature) =
-        monin_obukhov_iteration(boundary_layer_model, ObukhovLength(), args...; initial_value=initial_obukhov_length, kw...)
-    return (; obukhov_length=value, friction_velocity, heat_correction, convective_heat_flux, heat_transfer_coefficient, roughness_length_temperature)
+        monin_obukhov_iteration(boundary_layer_model, stability_variable, args...;
+            initial_value=from_obukhov_length(stability_variable, initial_obukhov_length), kw...)
+    return (; obukhov_length=to_obukhov_length(stability_variable, value), friction_velocity, heat_correction, convective_heat_flux,
+        heat_transfer_coefficient, roughness_length_temperature)
 end
 
 """
