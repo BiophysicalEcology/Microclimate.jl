@@ -34,9 +34,9 @@ function atmospheric_surface_profile! end
 """
     surface_fluxes(boundary_layer_model; surface_temperature, air_temperature, wind_speed, zenith_angle, roughness_length, reference_height, atmospheric_pressure, obukhov_length_prev=nothing)
 
-Surface-layer convective heat flux and friction velocity. Variants apply
-whichever atmospheric-stability parameterisation they use. Returns
-`(; convective_heat_flux, friction_velocity, temperature_difference)`.
+Surface-layer convective heat flux, heat transfer coefficient and friction velocity. Variants
+apply whichever atmospheric-stability parameterisation they use. Returns
+`(; convective_heat_flux, heat_transfer_coefficient, friction_velocity, temperature_difference)`.
 """
 function surface_fluxes end
 

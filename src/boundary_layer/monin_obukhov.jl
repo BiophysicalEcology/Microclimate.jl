@@ -239,7 +239,7 @@ temperature; heights above `reference_height` are extrapolated via the log-law.
 
 # Returns
 Named tuple: `wind_speed`, `air_temperature`, `relative_humidity` (profiles at each height),
-`convective_heat_flux` (`W/m²`), `friction_velocity` (`m/s`), `obukhov_length`, `inverse_obukhov_length`.
+`convective_heat_flux` (`W/m²`), `heat_transfer_coefficient` (`W/m²/K`), `friction_velocity` (`m/s`), `obukhov_length`, `inverse_obukhov_length`.
 
 # References
 - Businger et al. (1971). *J. Atmos. Sci.* 28, 181–189.
@@ -345,6 +345,7 @@ function atmospheric_surface_profile!(boundary_layer_model::MoninObukhov, buffer
     stability = stability_result.value
     roughness_length_temperature = stability_result.roughness_length_temperature
     convective_heat_flux = stability_result.convective_heat_flux
+    heat_transfer_coefficient = stability_result.heat_transfer_coefficient
     friction_velocity = stability_result.friction_velocity
     reference_heat_correction = stability_result.heat_correction
     # See docstring: default anchors on roughness_length/roughness_length_temperature;
@@ -396,6 +397,7 @@ function atmospheric_surface_profile!(boundary_layer_model::MoninObukhov, buffer
         air_temperature,
         relative_humidity,
         convective_heat_flux=u"W/m^2"(convective_heat_flux),
+        heat_transfer_coefficient=u"W/m^2/K"(heat_transfer_coefficient),
         friction_velocity,
         obukhov_length=to_obukhov_length(stability_variable, stability),
         inverse_obukhov_length=to_inverse_obukhov_length(stability_variable, stability),
@@ -435,12 +437,12 @@ function surface_fluxes(boundary_layer_model::MoninObukhov;
 
     if air_temperature ≥ surface_temperature || zenith_angle ≥ 90°
         # Stable / nocturnal: neutral log-law.
-        friction_velocity = max(
-            calc_friction_velocity(; reference_wind_speed=wind_speed, log_height_ratio, karman_constant), boundary_layer_model.min_friction_velocity
-        )
-        convective_heat_flux = uconvert(u"W/m^2",
-            calc_convection(; friction_velocity, log_height_ratio, temperature_difference, air_volumetric_heat_capacity, roughness_length, height=reference_height, karman_constant,
-                kinematic_viscosity, thermal_roughness_model=boundary_layer_model.thermal_roughness_model))
+        friction_velocity = floored_friction_velocity(boundary_layer_model,
+            calc_friction_velocity(; reference_wind_speed=wind_speed, log_height_ratio, karman_constant))
+        heat_transfer_coefficient = uconvert(u"W/m^2/K",
+            _neutral_heat_transfer_coefficient(boundary_layer_model.thermal_roughness_model, air_volumetric_heat_capacity, friction_velocity, karman_constant,
+                roughness_length, reference_height, log_height_ratio, kinematic_viscosity))
+        convective_heat_flux = uconvert(u"W/m^2", heat_transfer_coefficient * temperature_difference)
     else
         # Unstable: iterate Obukhov length.
         previous_obukhov_length = isnothing(obukhov_length_prev) ? INITIAL_OBUKHOV_LENGTH : obukhov_length_prev[]
@@ -450,9 +452,10 @@ function surface_fluxes(boundary_layer_model::MoninObukhov;
             initial_obukhov_length)
         friction_velocity = out.friction_velocity
         convective_heat_flux = out.convective_heat_flux
+        heat_transfer_coefficient = out.heat_transfer_coefficient
     end
 
-    return (; convective_heat_flux, friction_velocity, temperature_difference)
+    return (; convective_heat_flux, heat_transfer_coefficient, friction_velocity, temperature_difference)
 end
 
 function init_surface_fluxes!(boundary_layer_model::MoninObukhov, buffers, forcing, roughness_length, heights, soil_temperatures, i)
@@ -532,7 +535,8 @@ roughness is found (see [`SublayerStantonRoughness`](@ref) and [`ScalarRoughness
 [`calc_friction_velocity`](@ref), [`sublayer_stanton`](@ref), [`bulk_stanton`](@ref), [`convective_flux`](@ref)
 """
 function calc_convection(; friction_velocity, log_height_ratio, temperature_difference, air_volumetric_heat_capacity, roughness_length, height, karman_constant, kinematic_viscosity, thermal_roughness_model=SublayerStantonRoughness())
-    return _stable_convective_heat_flux(thermal_roughness_model, air_volumetric_heat_capacity, temperature_difference, friction_velocity, karman_constant, roughness_length, height, log_height_ratio, kinematic_viscosity)
+    return _neutral_heat_transfer_coefficient(thermal_roughness_model, air_volumetric_heat_capacity, friction_velocity, karman_constant, roughness_length, height, log_height_ratio, kinematic_viscosity) *
+        temperature_difference
 end
 
 """
@@ -540,10 +544,16 @@ end
 
 Compute convective heat flux given bulk and sublayer Stanton numbers.
 """
-@inline function convective_flux(air_volumetric_heat_capacity, temperature_difference, friction_velocity, bulk_stanton_number, sublayer_stanton_number)
-    return air_volumetric_heat_capacity * temperature_difference * friction_velocity * bulk_stanton_number /
-        (1 + bulk_stanton_number / sublayer_stanton_number)
-end
+@inline convective_flux(air_volumetric_heat_capacity, temperature_difference, friction_velocity, bulk_stanton_number, sublayer_stanton_number) =
+    convective_conductance(air_volumetric_heat_capacity, friction_velocity, bulk_stanton_number, sublayer_stanton_number) * temperature_difference
+
+"""
+    convective_conductance(air_volumetric_heat_capacity, friction_velocity, bulk_stanton_number, sublayer_stanton_number)
+
+[`convective_flux`](@ref) per kelvin (W/m²/K).
+"""
+@inline convective_conductance(air_volumetric_heat_capacity, friction_velocity, bulk_stanton_number, sublayer_stanton_number) =
+    air_volumetric_heat_capacity * friction_velocity * bulk_stanton_number / (1 + bulk_stanton_number / sublayer_stanton_number)
 
 # Scalar-roughness-ratio resistance, ln(z/zh) - ψ_h(z/L) + ψ_h(zh/L)
 function _scalar_roughness_resistance(ratio, karman_constant, friction_velocity, roughness_length, height, heat_correction_at_height, heat_correction_at_scalar_roughness)
@@ -552,12 +562,12 @@ function _scalar_roughness_resistance(ratio, karman_constant, friction_velocity,
         (karman_constant * friction_velocity)
 end
 
-# calc_convection's stable/neutral direct branch: no Obukhov iteration, reference_heat_correction implicitly 0.
-_stable_convective_heat_flux(::SublayerStantonRoughness, air_volumetric_heat_capacity, temperature_difference, friction_velocity, karman_constant, roughness_length, height, log_height_ratio, kinematic_viscosity) =
-    convective_flux(air_volumetric_heat_capacity, temperature_difference, friction_velocity, bulk_stanton(log_height_ratio), sublayer_stanton(roughness_length, friction_velocity, kinematic_viscosity))
-function _stable_convective_heat_flux(thermal_roughness_model::ScalarRoughnessRatio, air_volumetric_heat_capacity, temperature_difference, friction_velocity, karman_constant, roughness_length, height, log_height_ratio, kinematic_viscosity)
+# calc_convection's coefficient (W/m²/K): neutral, no stability correction
+_neutral_heat_transfer_coefficient(::SublayerStantonRoughness, air_volumetric_heat_capacity, friction_velocity, karman_constant, roughness_length, height, log_height_ratio, kinematic_viscosity) =
+    convective_conductance(air_volumetric_heat_capacity, friction_velocity, bulk_stanton(log_height_ratio), sublayer_stanton(roughness_length, friction_velocity, kinematic_viscosity))
+function _neutral_heat_transfer_coefficient(thermal_roughness_model::ScalarRoughnessRatio, air_volumetric_heat_capacity, friction_velocity, karman_constant, roughness_length, height, log_height_ratio, kinematic_viscosity)
     resistance = _scalar_roughness_resistance(thermal_roughness_model.ratio, karman_constant, friction_velocity, roughness_length, height, 0.0, 0.0)
-    return air_volumetric_heat_capacity * temperature_difference / resistance
+    return air_volumetric_heat_capacity / resistance
 end
 
 # calc_obukhov_length's iterative branch. Also returns roughness_length_temperature
@@ -566,27 +576,35 @@ end
 function _unstable_convective_heat_flux(::SublayerStantonRoughness, boundary_layer_model, air_volumetric_heat_capacity, temperature_difference, friction_velocity, karman_constant, roughness_length, height, log_ratio_corrected, heat_correction, stability_parameter, kinematic_viscosity, reference_temperature, surface_temperature)
     sublayer_stanton_number = sublayer_stanton(roughness_length, friction_velocity, kinematic_viscosity)
     bulk_stanton_number = _bulk_stanton(boundary_layer_model, log_ratio_corrected, heat_correction, stability_parameter, roughness_length, height)
-    convective_heat_flux = convective_flux(air_volumetric_heat_capacity, temperature_difference, friction_velocity, bulk_stanton_number, sublayer_stanton_number)
+    heat_transfer_coefficient = convective_conductance(air_volumetric_heat_capacity, friction_velocity, bulk_stanton_number, sublayer_stanton_number)
     roughness_length_temperature = (reference_temperature * bulk_stanton_number + surface_temperature * sublayer_stanton_number) /
         (bulk_stanton_number + sublayer_stanton_number)
-    return (; convective_heat_flux, roughness_length_temperature)
+    return (; convective_heat_flux=heat_transfer_coefficient * temperature_difference, heat_transfer_coefficient, roughness_length_temperature)
 end
 function _unstable_convective_heat_flux(thermal_roughness_model::ScalarRoughnessRatio, boundary_layer_model, air_volumetric_heat_capacity, temperature_difference, friction_velocity, karman_constant, roughness_length, height, log_ratio_corrected, heat_correction, stability_parameter, kinematic_viscosity, reference_temperature, surface_temperature)
     (; ratio) = thermal_roughness_model
     heat_correction_at_scalar_roughness = heat_stability_correction(boundary_layer_model, stability_parameter * ratio * roughness_length / height)
     resistance = _scalar_roughness_resistance(ratio, karman_constant, friction_velocity, roughness_length, height, heat_correction, heat_correction_at_scalar_roughness)
-    return (; convective_heat_flux=air_volumetric_heat_capacity * temperature_difference / resistance, roughness_length_temperature=surface_temperature)
+    heat_transfer_coefficient = air_volumetric_heat_capacity / resistance
+    return (; convective_heat_flux=heat_transfer_coefficient * temperature_difference, heat_transfer_coefficient, roughness_length_temperature=surface_temperature)
 end
 
 
-"""
-    calc_heat_transfer_coefficient(convective_heat_flux, temperature_difference)
+# Smooth floor at min_friction_velocity; one number type for plain and dual inputs
+floored_friction_velocity(boundary_layer_model, friction_velocity) =
+    HeatExchange.safe_max(HeatExchange.SmoothBound(), friction_velocity, boundary_layer_model.min_friction_velocity;
+        scale=boundary_layer_model.min_friction_velocity)
 
-Heat transfer coefficient from convective heat flux and temperature difference.
-Minimum 0.5 W/m²/K.
+const MINIMUM_HEAT_TRANSFER_COEFFICIENT = 0.5u"W/m^2/K"
+
 """
-calc_heat_transfer_coefficient(convective_heat_flux, temperature_difference) =
-    iszero(temperature_difference) ? 0.5u"W/m^2/K" : max(abs(convective_heat_flux / temperature_difference), 0.5u"W/m^2/K")
+    calc_heat_transfer_coefficient(heat_transfer_coefficient)
+
+`heat_transfer_coefficient` with a smooth minimum of 0.5 W/m²/K.
+"""
+calc_heat_transfer_coefficient(heat_transfer_coefficient) =
+    HeatExchange.safe_max(HeatExchange.SmoothBound(), heat_transfer_coefficient, MINIMUM_HEAT_TRANSFER_COEFFICIENT;
+        scale=MINIMUM_HEAT_TRANSFER_COEFFICIENT)
 
 """
     LEWIS_HEAT_TO_MASS_RATIO
@@ -900,14 +918,14 @@ function monin_obukhov_step(boundary_layer_model, stability_variable, value, ref
     roughness_length, reference_height_above_origin, temperature_difference, air_volumetric_heat_capacity, kinematic_viscosity;
     thermal_roughness_model=boundary_layer_model.thermal_roughness_model,
 )
-    (; karman_constant, min_friction_velocity) = boundary_layer_model
+    (; karman_constant) = boundary_layer_model
     reference_stability_parameter = stability_parameter_at_height(stability_variable, reference_height_above_origin, value)
     reference_momentum_correction = momentum_stability_correction(boundary_layer_model, reference_stability_parameter)
     reference_heat_correction = heat_stability_correction(boundary_layer_model, reference_stability_parameter)
     log_ratio_corrected = log(reference_height_above_origin / roughness_length) - reference_momentum_correction +
         momentum_stability_correction(boundary_layer_model, reference_stability_parameter * roughness_length / reference_height_above_origin)
-    friction_velocity = max(karman_constant * reference_wind_speed / log_ratio_corrected, min_friction_velocity)
-    convective_heat_flux, roughness_length_temperature = _unstable_convective_heat_flux(thermal_roughness_model,
+    friction_velocity = floored_friction_velocity(boundary_layer_model, karman_constant * reference_wind_speed / log_ratio_corrected)
+    (; convective_heat_flux, heat_transfer_coefficient, roughness_length_temperature) = _unstable_convective_heat_flux(thermal_roughness_model,
         boundary_layer_model, air_volumetric_heat_capacity, temperature_difference, friction_velocity, karman_constant, roughness_length, reference_height_above_origin, log_ratio_corrected, reference_heat_correction, reference_stability_parameter, kinematic_viscosity,
         reference_temperature, surface_temperature)
     stability_update = stability_from_fluxes(stability_variable, OBUKHOV_LENGTH_FACTOR, friction_velocity, convective_heat_flux)
@@ -916,6 +934,7 @@ function monin_obukhov_step(boundary_layer_model, stability_variable, value, ref
         friction_velocity,
         heat_correction=reference_heat_correction,
         convective_heat_flux=u"W/m^2"(convective_heat_flux),
+        heat_transfer_coefficient=u"W/m^2/K"(heat_transfer_coefficient),
         roughness_length_temperature,
     )
 end
@@ -932,7 +951,7 @@ function monin_obukhov_iteration(boundary_layer_model, stability_variable, refer
     roughness_length, reference_height_above_origin, temperature_difference, air_volumetric_heat_capacity, kinematic_viscosity;
     initial_value, max_iterations=50, tolerance=1e-2, relaxation=0.5, kw...,
 )
-    value = initial_value
+    value = initial_value * one(ustrip(temperature_difference))  # same number type as the updates (e.g. dual)
     iteration = 1
     while true
         step = monin_obukhov_step(boundary_layer_model, stability_variable, value, reference_temperature, surface_temperature, reference_wind_speed,
@@ -953,13 +972,16 @@ end
                         reference_height_above_origin, temperature_difference, air_volumetric_heat_capacity, kinematic_viscosity;
                         initial_obukhov_length, kw...)
 
-[`monin_obukhov_iteration`](@ref) on the Obukhov length. Converges to `±Inf`
-(neutral) as `temperature_difference → 0`.
+[`monin_obukhov_iteration`](@ref), iterated in the inverse Obukhov length so the fluxes'
+derivatives stay finite at neutral. Returns the Obukhov length, `±Inf` at neutral.
 """
 function calc_obukhov_length(boundary_layer_model, args...; initial_obukhov_length, kw...)
-    (; value, friction_velocity, heat_correction, convective_heat_flux, roughness_length_temperature) =
-        monin_obukhov_iteration(boundary_layer_model, ObukhovLength(), args...; initial_value=initial_obukhov_length, kw...)
-    return (; obukhov_length=value, friction_velocity, heat_correction, convective_heat_flux, roughness_length_temperature)
+    stability_variable = InverseObukhovLength()
+    (; value, friction_velocity, heat_correction, convective_heat_flux, heat_transfer_coefficient, roughness_length_temperature) =
+        monin_obukhov_iteration(boundary_layer_model, stability_variable, args...;
+            initial_value=from_obukhov_length(stability_variable, initial_obukhov_length), kw...)
+    return (; obukhov_length=to_obukhov_length(stability_variable, value), friction_velocity, heat_correction, convective_heat_flux,
+        heat_transfer_coefficient, roughness_length_temperature)
 end
 
 """

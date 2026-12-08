@@ -180,7 +180,7 @@ end
     environment_instant = (; atmospheric_pressure=101325.0u"Pa", reference_temperature=293.0u"K",
         reference_wind_speed=0.2u"m/s", reference_humidity=0.6, zenith_angle=30.0u"°")
     result = atmospheric_surface_profile!(bl, buffers; roughness_length=0.01u"m", environment_instant, surface_temperature=293.0u"K")
-    @test result.friction_velocity == bl.min_friction_velocity
+    @test result.friction_velocity ≈ bl.min_friction_velocity rtol = 1e-6  # smooth floor
     # The iteration stops within its tolerance of neutral, 0.01 in z/L
     @test result.wind_speed[1] ≈ 0.2u"m/s" * log(0.5 / 0.01) / log(10.0 / 0.01) rtol = 1e-2
 end
