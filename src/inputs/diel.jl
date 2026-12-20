@@ -486,18 +486,22 @@ pass through (they resolve against the populated buffers at evaluation).
 """
     minmax_forcing_model(; temperature_sunrise_offset=0, temperature_midday_offset=1,
                             wind_sunrise_offset=0, wind_midday_offset=1,
-                            humidity_sunrise_offset=1, humidity_midday_offset=0,
-                            cloud_sunrise_offset=1, cloud_midday_offset=0) -> NamedTuple
+                            humidity_sunrise_offset=0, humidity_midday_offset=1,
+                            cloud_sunrise_offset=0, cloud_midday_offset=1) -> NamedTuple
 
 The classic daily min/max within-day structure, as a data-free forcing model
 (`NamedTuple` of [`ForcingSpec`](@ref) keyed by output variable). Temperature is a
 sine to an afternoon peak with an overnight decay; wind, humidity and cloud are
-piecewise-linear between their daily extremes and the daily mean at true midnight
-(humidity and cloud high near sunrise, low at midday; wind the reverse).
+piecewise-linear between their daily extremes and the daily mean at true midnight.
+
+By default every extreme falls either at sunrise or one hour after solar noon:
+air temperature and wind are lowest at sunrise and highest an hour after solar
+noon; humidity and cloud are highest at sunrise and lowest an hour after solar noon.
 
 The `_offset` arguments (hours) shift each variable's dawn-side and midday-side
 anchor away from `Sunrise()`/`Midday()`; the defaults match NicheMapR's standard
-`TIMINS`/`TIMAXS`. Types don't depend on the offset values, so passing non-default
+`TIMAXS = (1, 1, 0, 0)` and `TIMINS = (0, 0, 1, 1)`, where air and wind maxima and
+humidity and cloud minima are relative to solar noon, and the others relative to sunrise. Types don't depend on the offset values, so passing non-default
 offsets carries no runtime cost or type instability — the curve is built once, here.
 
 Bind value series to it with `bind_forcings`, or use the [`minmax_forcings`](@ref)
@@ -506,8 +510,8 @@ convenience, which accepts the same offset keywords.
 function minmax_forcing_model(;
     temperature_sunrise_offset = 0, temperature_midday_offset = 1,
     wind_sunrise_offset = 0, wind_midday_offset = 1,
-    humidity_sunrise_offset = 1, humidity_midday_offset = 0,
-    cloud_sunrise_offset = 1, cloud_midday_offset = 0,
+    humidity_sunrise_offset = 0, humidity_midday_offset = 1,
+    cloud_sunrise_offset = 0, cloud_midday_offset = 1,
 )
     return (;
         reference_temperature = ForcingSpec(
