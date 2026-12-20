@@ -184,3 +184,29 @@ end
     # The iteration stops within its tolerance of neutral, 0.01 in z/L
     @test result.wind_speed[1] ≈ 0.2u"m/s" * log(0.5 / 0.01) / log(10.0 / 0.01) rtol = 1e-2
 end
+
+@testset "IteratedSurfaceStability: stable air damps the ground's heat transfer" begin
+    neutral_model = MoninObukhov(; min_friction_velocity = 0.01u"m/s")
+    iterated_model = MoninObukhov(; surface_stability = IteratedSurfaceStability(), min_friction_velocity = 0.01u"m/s")
+    fluxes(model, surface_temperature, zenith_angle; wind_speed = 2.0u"m/s") = Microclimate.surface_fluxes(model;
+        surface_temperature, air_temperature = 273.15u"K", wind_speed, zenith_angle, roughness_length = 0.003u"m",
+        reference_height = 2.0u"m", atmospheric_pressure)
+    night = 120.0u"°"
+    # Neutral at ΔT = 0, damped below neutral when the surface is cooler, more so as it cools
+    neutral = fluxes(neutral_model, 273.15u"K", night).heat_transfer_coefficient
+    @test fluxes(iterated_model, 273.15u"K", night).heat_transfer_coefficient ≈ neutral rtol = 1e-2  # iteration tolerance
+    coefficients = [fluxes(iterated_model, 273.15u"K" - dT, night).heat_transfer_coefficient for dT in [0.5, 2.0, 5.0]u"K"]
+    @test all(<(neutral), coefficients)
+    @test issorted(coefficients; rev = true)
+    @test all(>(0.0u"W/m^2/K"), coefficients)
+    # Continuous across ΔT = 0 and through sunset
+    h(dT, zenith_angle) = ustrip(u"W/m^2/K", fluxes(iterated_model, 273.15u"K" - dT, zenith_angle).heat_transfer_coefficient)
+    @test h(1e-6u"K", night) ≈ h(-1e-6u"K", night) rtol = 1e-4
+    @test h(-2.0u"K", 89.9u"°") ≈ h(-2.0u"K", 90.1u"°") rtol = 1e-10
+    # Unstable daytime fluxes as the default's
+    @test fluxes(iterated_model, 280.0u"K", 40.0u"°").heat_transfer_coefficient ≈
+        fluxes(neutral_model, 280.0u"K", 40.0u"°").heat_transfer_coefficient rtol = 1e-6
+    # Calm stable air: finite and positive
+    calm = fluxes(iterated_model, 263.15u"K", night; wind_speed = 0.1u"m/s")
+    @test isfinite(ustrip(calm.heat_transfer_coefficient)) && calm.heat_transfer_coefficient > 0.0u"W/m^2/K"
+end

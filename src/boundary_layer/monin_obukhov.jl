@@ -19,7 +19,7 @@ abstract type AbstractStableStability end
 """
     MoninObukhov(; karman_constant=0.4, unstable_stability=PaulsonDyer(), stable_stability=ChengBrutsaert(),
                    min_friction_velocity=0.1u"m/s", thermal_roughness_model=SublayerStantonRoughness(),
-                   stability_limit=NoStabilityLimit())
+                   stability_limit=NoStabilityLimit(), surface_stability=NeutralStableSurface())
 
 Monin–Obukhov similarity theory boundary-layer formulation. Stability corrections come from
 `unstable_stability` ([`AbstractUnstableStability`](@ref)) in unstable air and
@@ -28,18 +28,53 @@ Paulson's integrated Businger–Dyer forms with Cheng & Brutsaert (2005);
 `PaulsonDyer()` with [`BeljaarsHoltslag`](@ref) is ECMWF's pair, and
 [`NicheMapRUnstable`](@ref) with [`NicheMapRStable`](@ref) is NicheMapR's.
 `stability_limit` bounds the canopy-top stability ([`NoStabilityLimit`](@ref) or
-[`MomentumCorrectionLimit`](@ref)).
+[`MomentumCorrectionLimit`](@ref)). `surface_stability` sets the stability of the ground's
+own fluxes ([`NeutralStableSurface`](@ref) or [`IteratedSurfaceStability`](@ref)).
 
 `thermal_roughness_model` sets heat roughness from momentum roughness.
 """
-@kwdef struct MoninObukhov{KC,US<:AbstractUnstableStability,SS<:AbstractStableStability,MINUF,TRM,SL} <: AbstractBoundaryLayerModel
+@kwdef struct MoninObukhov{KC,US<:AbstractUnstableStability,SS<:AbstractStableStability,MINUF,TRM,SL,SFS} <: AbstractBoundaryLayerModel
     karman_constant::KC = 0.4
     unstable_stability::US = PaulsonDyer()
     stable_stability::SS = ChengBrutsaert()
     min_friction_velocity::MINUF = 0.1u"m/s" # stability clamp
     thermal_roughness_model::TRM = SublayerStantonRoughness()
     stability_limit::SL = NoStabilityLimit()
+    surface_stability::SFS = NeutralStableSurface()
 end
+
+"""
+    AbstractSurfaceStability
+
+How [`surface_fluxes`](@ref) treats stability.
+"""
+abstract type AbstractSurfaceStability end
+
+"""
+    NeutralStableSurface()
+
+NicheMapR's ground fluxes: neutral when the air is warmer than the surface or the sun is
+down, otherwise the iterated unstable stability.
+"""
+struct NeutralStableSurface <: AbstractSurfaceStability end
+
+"""
+    IteratedSurfaceStability()
+
+Ground fluxes from the iterated stability in all conditions, so stable air at night
+damps them (with `stable_stability`). No switch on temperature difference or sun.
+"""
+struct IteratedSurfaceStability <: AbstractSurfaceStability end
+
+# Whether surface_fluxes takes the neutral branch
+neutral_surface_fluxes(::NeutralStableSurface, air_temperature, surface_temperature, zenith_angle) =
+    air_temperature ≥ surface_temperature || zenith_angle ≥ 90u"°"
+neutral_surface_fluxes(::IteratedSurfaceStability, air_temperature, surface_temperature, zenith_angle) = false
+
+# Iteration start from the previous Obukhov length
+initial_surface_obukhov_length(::NeutralStableSurface, previous_obukhov_length) =
+    previous_obukhov_length >= 0.0u"m" ? INITIAL_OBUKHOV_LENGTH : previous_obukhov_length
+initial_surface_obukhov_length(::IteratedSurfaceStability, previous_obukhov_length) = previous_obukhov_length
 
 """
     AbstractStabilityLimit
@@ -435,7 +470,8 @@ function surface_fluxes(boundary_layer_model::MoninObukhov;
     air_volumetric_heat_capacity = calc_air_volumetric_heat_capacity(mean_temperature)
     kinematic_viscosity = dry_air_properties(mean_temperature, atmospheric_pressure).kinematic_viscosity
 
-    if air_temperature ≥ surface_temperature || zenith_angle ≥ 90°
+    (; surface_stability) = boundary_layer_model
+    if neutral_surface_fluxes(surface_stability, air_temperature, surface_temperature, zenith_angle)
         # Stable / nocturnal: neutral log-law.
         friction_velocity = floored_friction_velocity(boundary_layer_model,
             calc_friction_velocity(; reference_wind_speed=wind_speed, log_height_ratio, karman_constant))
@@ -444,9 +480,9 @@ function surface_fluxes(boundary_layer_model::MoninObukhov;
                 roughness_length, reference_height, log_height_ratio, kinematic_viscosity))
         convective_heat_flux = uconvert(u"W/m^2", heat_transfer_coefficient * temperature_difference)
     else
-        # Unstable: iterate Obukhov length.
+        # Iterate Obukhov length.
         previous_obukhov_length = isnothing(obukhov_length_prev) ? INITIAL_OBUKHOV_LENGTH : obukhov_length_prev[]
-        initial_obukhov_length = previous_obukhov_length >= 0.0u"m" ? INITIAL_OBUKHOV_LENGTH : previous_obukhov_length
+        initial_obukhov_length = initial_surface_obukhov_length(surface_stability, previous_obukhov_length)
         out = calc_obukhov_length(boundary_layer_model, air_temperature, surface_temperature, wind_speed,
             roughness_length, reference_height, temperature_difference, air_volumetric_heat_capacity, kinematic_viscosity;
             initial_obukhov_length)
@@ -462,7 +498,8 @@ function init_surface_fluxes!(boundary_layer_model::MoninObukhov, buffers, forci
     t_next = ((i - 1) * 60)u"minute"
     (; air_temperature, wind_speed, zenith_angle, atmospheric_pressure) = interpolate_forcings(forcing, t_next)
     surface_temperature = soil_temperatures[1]
-    if air_temperature < surface_temperature && zenith_angle < 90u"°"
+    (; surface_stability) = boundary_layer_model
+    if !neutral_surface_fluxes(surface_stability, air_temperature, surface_temperature, zenith_angle)
         karman_constant = boundary_layer_model.karman_constant
         reference_height = last(heights)
         temperature_difference = air_temperature - surface_temperature
@@ -470,7 +507,7 @@ function init_surface_fluxes!(boundary_layer_model::MoninObukhov, buffers, forci
         air_volumetric_heat_capacity = calc_air_volumetric_heat_capacity(mean_temperature)
         kinematic_viscosity = dry_air_properties(mean_temperature, atmospheric_pressure).kinematic_viscosity
         previous_obukhov_length = buffers.soil_energy_balance.obukhov_length_prev[]
-        initial_obukhov_length = previous_obukhov_length >= 0.0u"m" ? INITIAL_OBUKHOV_LENGTH : previous_obukhov_length
+        initial_obukhov_length = initial_surface_obukhov_length(surface_stability, previous_obukhov_length)
         out = calc_obukhov_length(boundary_layer_model, air_temperature, surface_temperature, wind_speed,
             roughness_length, reference_height, temperature_difference, air_volumetric_heat_capacity, kinematic_viscosity;
             initial_obukhov_length)

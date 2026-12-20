@@ -140,6 +140,7 @@ export AbstractThermalRoughnessModel, SublayerStantonRoughness, ScalarRoughnessR
 export AbstractUnstableStability, PaulsonDyer, NicheMapRUnstable
 export AbstractStableStability, ChengBrutsaert, BusingerLinear, BeljaarsHoltslag, NicheMapRStable
 export AbstractStabilityLimit, NoStabilityLimit, MomentumCorrectionLimit
+export AbstractSurfaceStability, NeutralStableSurface, IteratedSurfaceStability
 export Forcing, AtmosphericProfile
 
 
