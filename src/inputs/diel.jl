@@ -350,22 +350,22 @@ function evaluate!(out, f::DielForcing, solar, consecutive_days::Bool)
     return out
 end
 
-# Curve value at clock hour `h`: the covering shape, evaluated.
+# Curve value at clock hour `h`.
 sample(curve::DielCurve, h, day, prev_vals, vals, next_vals) =
-    sample_shape(covering_shape(curve, h, day), h, day, curve, prev_vals, vals, next_vals)
+    covering_value(curve.shapes, nothing, curve, h, h, day, prev_vals, vals, next_vals)
 
-# The shape covering hour `h`: a bounded shape whose span holds it, else the filler.
-function covering_shape(curve::DielCurve, h, day)
-    filler = nothing
-    for s in curve.shapes
-        if is_space_filling(s)
-            filler = s
-        else
-            f, t = span(s)
-            in_span(h, resolve_time(f, day), resolve_time(t, day)) && return s
-        end
-    end
-    return filler
+# Value at `h` of the shape covering hour `hq` (a bounded shape whose span holds it,
+# else the filler). Unrolled over the shapes tuple, so it stays type-stable.
+@inline covering_value(::Tuple{}, filler, curve, hq, h, day, p, v, n) =
+    sample_shape(filler, h, day, curve, p, v, n)
+@inline function covering_value(shapes::Tuple, filler, curve, hq, h, day, p, v, n)
+    s = first(shapes)
+    is_space_filling(s) &&
+        return covering_value(Base.tail(shapes), s, curve, hq, h, day, p, v, n)
+    f, t = span(s)
+    in_span(hq, resolve_time(f, day), resolve_time(t, day)) &&
+        return sample_shape(s, h, day, curve, p, v, n)
+    return covering_value(Base.tail(shapes), filler, curve, hq, h, day, p, v, n)
 end
 
 # Cyclic membership of `h` in [t1, t2).
@@ -401,16 +401,14 @@ end
 function endpoint_height(t, th, day, curve, prev_vals, vals, next_vals)
     i = input_index(curve.inputs, t)
     i === nothing || return vals[i]
-    prev = covering_shape(curve, mod(th - 1e-6, 24.0), day)
-    return sample_shape(prev, th, day, curve, prev_vals, vals, next_vals)
+    return covering_value(curve.shapes, nothing, curve, mod(th - 1e-6, 24.0), th, day,
+                          prev_vals, vals, next_vals)
 end
 
-@inline function input_index(inputs::Tuple, t)
-    for i in eachindex(inputs)
-        inputs[i] == t && return i
-    end
-    return nothing
-end
+@inline input_index(inputs::Tuple, t) = _input_index(inputs, t, 1)
+@inline _input_index(::Tuple{}, t, i) = nothing
+@inline _input_index(inputs::Tuple, t, i) =
+    first(inputs) == t ? i : _input_index(Base.tail(inputs), t, i + 1)
 
 # Shape geometry between (t1, v1) and (t2, v2), evaluated at h.
 @inline shape_value(::Linear, h, t1, v1, t2, v2) = v1 + (v2 - v1) * frac(h, t1, t2)
